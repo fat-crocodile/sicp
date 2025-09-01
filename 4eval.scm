@@ -26,6 +26,9 @@
     (cond
         ((self-evaluating? exp) exp)
         ((variable? exp) (lookup-variable-value exp env))
+        ((application? exp)
+            (apply (eval (operator exp) env) (list-of-values (operands exp) env))
+        )
         ((quoted? exp) (text-of-quotation exp))
         ((assignment? exp) (eval-assignment exp env))
         ((definition? exp) (eval-definition exp env))
@@ -39,9 +42,6 @@
         )
         ((begin? exp) (eval-sequence (begin-actions exp) env))
         ((cond? exp) (eval (cond->if exp) env))
-        ((application? exp)
-            (apply (eval (operator exp) env) (list-of-values (operands exp) env))
-        )
         (else
             (assertion-violation 'eval "unknown expression type" exp)
         )
@@ -185,12 +185,12 @@
     )
 )
 
-(define (application? exp) (pair? exp))
+(define (application? exp) (tagged-list? exp 'call))
 (define (make-application proc params)
-    (cons proc params)
+    (cons 'call (cons proc params))
 )
-(define (operator exp) (car exp))
-(define (operands exp) (cdr exp))
+(define (operator exp) (cadr exp))
+(define (operands exp) (cddr exp))
 (define (no-operands? ops) (null? ops))
 (define (first-operand ops) (car ops))
 (define (rest-operands ops) (cdr ops))
@@ -414,9 +414,9 @@
 
 (define env (extend-environment '(a b c) '(1 2 3) global))
 
-(eval '(define inc (lambda (x) (+ x 1))) env)
+(eval '(define inc (lambda (x) (call + x 1))) env)
 
-(eval '(define fact (lambda (x) (if (= x 0) 1 (* x (fact (- x 1)))))) env)
+(eval '(define fact (lambda (x) (if (call = x 0) 1 (call * x (call fact (call - x 1)))))) env)
 
 
 ; (eval (list '+ 'a 'b) env)
