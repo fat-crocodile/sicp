@@ -1,12 +1,29 @@
+
+(define eval-table (make-table equal?))
+
+(define (put type f)
+    ((eval-table 'insert!) (list type) f)
+)
+
+(define (get type)
+    (let ((res ((eval-table 'lookup) (list type))))
+        res
+    )
+)
+
+(define (tagged-list? x tag) (eq? (car x) tag))
+
+;;; apply
+
 (define apply-in-underlying-scheme apply)
 
 (define (apply procedure arguments)
-    (display "apply\n")
+    ; (display "apply\n")
     (cond
         ((primitive-procedure? procedure) (apply-primitive-procedure procedure arguments))
         ((compound-procedure? procedure)
-            (procedure-display procedure)
-            (newline)
+            ;(procedure-display procedure)
+            ;(newline)
             (eval-sequence
                 (procedure-body procedure)
                 (extend-environment 
@@ -20,34 +37,80 @@
     )
 )
 
+(define (make-application proc params)
+    (cons proc params)
+)
+(define (operator exp) (car exp))
+(define (operands exp) (cdr exp))
+(define (no-operands? ops) (null? ops))
+(define (first-operand ops) (car ops))
+(define (rest-operands ops) (cdr ops))
 
-(define (eval exp env)
-    (display "eval\n")
-    (cond
-        ((self-evaluating? exp) exp)
-        ((variable? exp) (lookup-variable-value exp env))
-        ((quoted? exp) (text-of-quotation exp))
-        ((assignment? exp) (eval-assignment exp env))
-        ((definition? exp) (eval-definition exp env))
-        ((if? exp) (eval-if exp env))
-        ((or? exp) (eval-or (or-expressions exp) env))
-        ((and? exp) (eval-and (and-expressions exp) env))
-        ((let? exp) (eval (let->combination exp) env))
-        ((let*? exp) (eval (let*->combination exp) env))
-        ((lambda? exp)
-            (make-procedure (lambda-parameters exp) (lambda-body exp) env)
-        )
-        ((begin? exp) (eval-sequence (begin-actions exp) env))
-        ((cond? exp) (eval (cond->if exp) env))
-        ((application? exp)
-            (apply (eval (operator exp) env) (list-of-values (operands exp) env))
-        )
-        (else
-            (assertion-violation 'eval "unknown expression type" exp)
-        )
+
+(define (make-procedure parameters body env)
+    (list 'procedure parameters body env)
+)
+
+(define (compound-procedure? exp) (tagged-list? exp 'procedure))
+(define (procedure-parameters exp) (cadr exp))
+(define (procedure-body exp) (caddr exp))
+(define (procedure-environment exp) (cadddr exp))
+
+;(define (procedure-display exp) (caddr exp)
+;    (display (list (car exp) (cadr exp) (caddr exp) "<env>" (length exp)))
+;)
+
+;;; primitive procs
+
+(define (primitive-procedure? proc)
+    (tagged-list? proc 'primitive)
+)
+
+(define (primitive-implementation proc) (cadr proc))
+
+(define primitive-procedures
+    (list
+        (list '+ +)
+        (list '* *)
+        (list '- -)
+        (list '/ /)
+        (list '= (lambda (a b) (if (= a b) 'true 'false)))
+        (list 'car car) 
+        (list 'cdr cdr)
+        (list 'cons cons)
+        (list 'null? null?)                                      
     )
 )
 
+(define primitive-procedure-names (map car primitive-procedures))
+(define primitive-procedure-objects 
+    (map (lambda (p) (list 'primitive (cadr p))) primitive-procedures)
+)
+
+(define (apply-primitive-procedure proc args)
+    ;(display proc)
+    ;(display " ")
+    ;(display args)
+    ;(newline)
+    (apply-in-underlying-scheme (primitive-implementation proc) args)
+)
+
+
+;;; eval
+
+(define (eval exp env)
+    (cond
+        ((self-evaluating? exp) exp)
+        ((variable? exp) (lookup-variable-value exp env))
+        (else 
+            (let ((f (get (car exp))))
+                (if f (f exp env)                         
+                    (apply (eval (operator exp) env) (list-of-values (operands exp) env))          
+                )
+            )
+        )
+    )
+)
 
 (define (list-of-values exps env)
     (if (no-operands? exps) '()
@@ -57,6 +120,24 @@
     )
 )
 
+;;; simple expressions
+
+(define (self-evaluating? exp)
+    (or (number? exp) (string? exp))
+)
+
+(define (variable? exp) (symbol? exp))
+
+
+;;; quote
+
+(define (text-of-quotation exp) (cadr exp))
+
+(put 'quote (lambda (exp env) (text-of-quotation exp)))
+
+
+;;; if
+
 (define (eval-if exp env)
     (if (true? (eval (if-predicate exp) env)) 
         (eval (if-consequent exp) env)
@@ -64,6 +145,19 @@
     )
 )
 
+(define (if-predicate exp) (cadr exp))
+(define (if-consequent exp) (caddr exp))
+(define (if-alternative exp) 
+    (if (not (null? (cdddr exp))) (cadddr exp) 'false)
+)
+
+(define (make-if predicate consequent alternative)
+    (list 'if predicate consequent alternative)
+)
+
+(put 'if eval-if)
+
+;;; or
 
 (define (eval-or exps env)
     (if  (null? exps) 'false
@@ -75,6 +169,13 @@
     )
 )
 
+(define (or-expressions exp) (cdr exp))
+
+(put 'or (lambda (exp env) (eval-or (or-expressions exp) env)))
+
+
+;;; and
+
 (define (eval-and exps env)
     (if  (null? exps) 'true
         (let ((v (eval (car exps) env)))
@@ -85,6 +186,12 @@
     )
 )
 
+(define (and-expressions exp) (cdr exp))
+
+(put 'and (lambda (exp env) (eval-and (and-expressions exp) env)))
+
+;;; begin
+
 (define (eval-sequence exps env)
     (if (last-exp? exps) (eval (first-exp exps) env)
         (begin
@@ -94,82 +201,6 @@
     )
 )
 
-(define (eval-assignment exp env)
-    (set-variable-value! 
-        (assignment-variable exp) 
-        (eval (assignment-value exp) env) 
-        env)
-    'ok
-)
-
-(define (eval-definition exp env)
-    (define-variable! 
-        (definition-variable exp) 
-        (eval (definition-value exp) env) 
-        env)
-    'ok
-)
-
-;;;;; exp type predicates 
-
-(define (tagged-list? val tag)
-    (and (pair? val) (eq? (car val) tag))
-)
-
-(define (self-evaluating? exp)
-    (or (number? exp) (string? exp))
-)
-
-(define (variable? exp) (symbol? exp))
-
-(define (quoted? exp) (tagged-list? exp 'quote))
-(define (text-of-quotation exp) (cadr exp))
-
-(define (assignment? exp) (tagged-list? exp 'set!))
-(define (assignment-variable exp) (cadr exp))
-(define (assignment-value exp) (caddr exp))
-
-(define (definition? exp) (tagged-list? exp 'define))
-(define (definition-variable exp) 
-    (if (symbol? (cadr exp)) (cadr exp) (caadr exp))
-)
-(define (definition-value exp) 
-    (if (symbol? (cadr exp)) (caddr exp) 
-        (make-lambda (cdadr exp) (cddr exp))
-    )
-)
-(define (make-definition name value)
-    (list 'define name value)
-)
-
-(define (lambda? exp) (tagged-list? exp 'lambda))
-(define (lambda-parameters exp) (cadr exp))
-(define (lambda-body exp) (cddr exp))
-
-(define (make-lambda parameters body)
-    (cons 'lambda (cons parameters body))
-)
-
-(define (if? exp) (tagged-list? exp 'if))
-(define (if-predicate exp) (cadr exp))
-(define (if-consequent exp) (caddr exp))
-(define (if-alternative exp) 
-    (if (not (null? (cdddr exp))) (cadddr exp) 'false)
-)
-
-(define (make-if predicate consequent alternative)
-    (list 'if predicate consequent alternative)
-)
-
-
-(define (or? exp) (tagged-list? exp 'or))
-(define (or-expressions exp) (cdr exp))
-
-(define (and? exp) (tagged-list? exp 'and))
-(define (and-expressions exp) (cdr exp))
-
-
-(define (begin? exp) (tagged-list? exp 'begin))
 (define (begin-actions exp) (cdr exp))
 (define (last-exp? exps) (null? (cdr exps)))
 (define (first-exp exps) (car exps))
@@ -185,16 +216,62 @@
     )
 )
 
-(define (application? exp) (pair? exp))
-(define (make-application proc params)
-    (cons proc params)
-)
-(define (operator exp) (car exp))
-(define (operands exp) (cdr exp))
-(define (no-operands? ops) (null? ops))
-(define (first-operand ops) (car ops))
-(define (rest-operands ops) (cdr ops))
+(put 'begin (lambda (exp env) (eval-sequence (begin-actions exp) env)))
 
+
+;;; set!
+
+(define (eval-assignment exp env)
+    (set-variable-value! 
+        (assignment-variable exp) 
+        (eval (assignment-value exp) env) 
+        env)
+    'ok
+)
+
+(define (assignment-variable exp) (cadr exp))
+(define (assignment-value exp) (caddr exp))
+
+(put 'set! eval-assignment)
+
+
+;;; define
+
+(define (eval-definition exp env)
+    (define-variable! 
+        (definition-variable exp) 
+        (eval (definition-value exp) env) 
+        env)
+    'ok
+)
+
+(define (definition-variable exp) 
+    (if (symbol? (cadr exp)) (cadr exp) (caadr exp))
+)
+(define (definition-value exp) 
+    (if (symbol? (cadr exp)) (caddr exp) 
+        (make-lambda (cdadr exp) (cddr exp))
+    )
+)
+
+(define (make-definition name value)
+    (list 'define name value)
+)
+
+(put 'define eval-definition)
+
+;;; lambda
+
+(define (lambda-parameters exp) (cadr exp))
+(define (lambda-body exp) (cddr exp))
+
+(define (make-lambda parameters body)
+    (cons 'lambda (cons parameters body))
+)
+
+(put 'lambda (lambda (exp env) (make-procedure (lambda-parameters exp) (lambda-body exp) env)))
+
+;;; cond
 
 (define (cond? exp) (tagged-list? exp 'cond))
 (define (cond-clauses exp) (cdr exp))
@@ -225,6 +302,10 @@
     )
 )
 
+(put 'cond (lambda (exp env) (eval (cond->if exp) env)))
+
+
+;;; let 
 
 (define (let? exp) (tagged-list? exp 'let))
 (define (let-named? exp) (symbol? (cadr exp)))
@@ -255,6 +336,11 @@
     (cons 'let (cons parameters body))
 )
 
+(put 'let (lambda (exp env) (eval (let->combination exp) env)))
+
+
+;;; let*
+
 (define (let*? exp) (tagged-list? exp 'let*))
 (define (let*-parameters exp) (cadr exp)) 
 (define (let*-body exp) (cddr exp)) 
@@ -275,20 +361,15 @@
     (cons 'let* (cons parameters body))
 )
 
+(put 'let* (lambda (exp env) (eval (let*->combination exp) env)))
+
+
+;;;; wtf
+
+
+
 (define (true? exp) (not (eq? exp 'false)))
 (define (false? exp) (eq? exp 'false))
-
-(define (make-procedure parameters body env)
-    (list 'procedure parameters body env)
-)
-(define (compound-procedure? exp) (tagged-list? exp 'procedure))
-(define (procedure-parameters exp) (cadr exp))
-(define (procedure-body exp) (caddr exp))
-(define (procedure-environment exp) (cadddr exp))
-
-(define (procedure-display exp) (caddr exp)
-    (display (list (car exp) (cadr exp) (caddr exp) "<env>" (length exp)))
-)
 
 
 ;;; environments
@@ -361,40 +442,6 @@
     )
 )
 
-;;; primitive procs
-
-(define (primitive-procedure? proc)
-    (tagged-list? proc 'primitive)
-)
-
-(define (primitive-implementation proc) (cadr proc))
-
-(define primitive-procedures
-    (list
-        (list '+ +)
-        (list '* *)
-        (list '- -)
-        (list '/ /)
-        (list '= (lambda (a b) (if (= a b) 'true 'false)))
-        (list 'car car) 
-        (list 'cdr cdr)
-        (list 'cons cons)
-        (list 'null? null?)                                      
-    )
-)
-
-(define primitive-procedure-names (map car primitive-procedures))
-(define primitive-procedure-objects 
-    (map (lambda (p) (list 'primitive (cadr p))) primitive-procedures)
-)
-
-(define (apply-primitive-procedure proc args)
-    (display proc)
-    (display " ")
-    (display args)
-    (newline)
-    (apply-in-underlying-scheme (primitive-implementation proc) args)
-)
 
 ;; test
 
